@@ -1,0 +1,167 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Realtime Eardrum & Quality</title>
+  <style>
+    body { font-family: Arial, sans-serif; margin: 24px; }
+    .row { display: flex; gap: 24px; align-items: flex-start; }
+    .panel { border: 1px solid #ddd; border-radius: 8px; padding: 16px; }
+    .controls { display: flex; gap: 12px; align-items: center; }
+    #analysis { color: #fff; padding: 8px 12px; border-radius: 6px; display: inline-block; }
+    .green { background: #2e7d32; }
+    .red { background: #c62828; }
+    .muted { color: #666; font-size: 12px; }
+    button { padding: 8px 12px; }
+    select, input { padding: 6px; }
+  </style>
+</head>
+<body>
+  <h2>Realtime Eardrum & Quality Scoring</h2>
+
+  <div class="row">
+    <div class="panel">
+      <div>
+        <label>Camera:</label>
+        <select id="cameraSelect">
+          {{ camera_options|safe }}
+        </select>
+        <button id="switchBtn">Switch</button>
+      </div>
+      <div style="margin-top: 12px;">
+        <img id="video" src="{{ url_for('video_feed') }}" width="640" height="480" />
+      </div>
+
+      <div class="controls" style="margin-top: 12px;">
+        <input id="filename" placeholder="filename prefix" value="{{ current_time_default }}" />
+        <button id="startBtn">Start Recording</button>
+        <button id="stopBtn">Stop Recording</button>
+        <a id="downloadLink" href="#" style="display:none;" download>Download</a>
+      </div>
+      <div class="muted">* Scores are overlayed at the top-right of the live feed during recording.</div>
+    </div>
+
+    <div class="panel" style="min-width:300px;">
+      <h3>Analysis Results</h3>
+      <div id="analysis" class="red">No analysis yet</div>
+    </div>
+  </div>
+<script>
+  const cameraSelect = document.getElementById('cameraSelect');
+  const switchBtn = document.getElementById('switchBtn');
+  const startBtn = document.getElementById('startBtn');
+  const stopBtn = document.getElementById('stopBtn');
+  const filenameInput = document.getElementById('filename');
+  const analysisDiv = document.getElementById('analysis');
+  const downloadLink = document.getElementById('downloadLink');
+
+  // 新增：轻量状态条（如果你的页面没有，可以在按钮下加一个 <div id="statusMsg"></div>）
+  let statusMsg = document.getElementById('statusMsg');
+  if (!statusMsg) {
+    statusMsg = document.createElement('div');
+    statusMsg.id = 'statusMsg';
+    statusMsg.style.marginTop = '8px';
+    statusMsg.style.color = '#555';
+    startBtn.parentElement.appendChild(statusMsg);
+  }
+
+  function setStatus(text) {
+    statusMsg.textContent = text || '';
+  }
+
+  let currentFilename = null;
+
+  switchBtn.onclick = async () => {
+    const idx = cameraSelect.value;
+    const formData = new FormData();
+    formData.append('camera_index', idx);
+    setStatus('Switching camera...');
+    const res = await fetch('/select_camera', { method: 'POST', body: formData });
+    if (res.status === 204) {
+      setStatus(`Switched to camera ${idx}.`);
+    } else {
+      const j = await res.json().catch(() => ({}));
+      setStatus(`Switch failed: ${j.message || res.status}`);
+    }
+  };
+
+  startBtn.onclick = async () => {
+    const filename = filenameInput.value || `recording_${Date.now()}`;
+    setStatus('Starting recording...');
+    startBtn.disabled = true;
+    stopBtn.disabled = true;
+    try {
+      const res = await fetch('/start_recording', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({ filename })
+      });
+      const j = await res.json();
+      if (j.status === 'success') {
+        currentFilename = j.filename;
+        analysisDiv.textContent = 'Recording...';
+        analysisDiv.className = 'red'; // 录制中先保持红背景
+        downloadLink.style.display = 'none';
+        setStatus('Recording started.');
+        // 录制中禁用切换摄像头，避免后端报错
+        switchBtn.disabled = true;
+        cameraSelect.disabled = true;
+        stopBtn.disabled = false;
+      } else {
+        setStatus('Start failed: ' + (j.message || 'unknown'));
+        startBtn.disabled = false;
+      }
+    } catch (e) {
+      setStatus('Start failed: network error');
+      startBtn.disabled = false;
+    }
+  };
+
+  stopBtn.onclick = async () => {
+    if (!currentFilename) {
+      setStatus('No active recording.');
+      return;
+    }
+    setStatus('Stopping recording...');
+    startBtn.disabled = true;
+    stopBtn.disabled = true;
+    try {
+      const res = await fetch('/stop_recording', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({ filename: currentFilename })
+      });
+      const j = await res.json();
+      if (j.status === 'success') {
+        const result = j.analysis_result || 'No result';
+        const color = j.analysis_color || 'red';
+        analysisDiv.textContent = result;
+        analysisDiv.className = color === 'green' ? 'green' : 'red';
+
+        if (j.filename) {
+          const safeName = encodeURIComponent(j.filename);
+          downloadLink.href = `/download_file/${safeName}`;
+          downloadLink.download = j.filename;
+          downloadLink.style.display = 'inline-block';
+          downloadLink.textContent = 'Download recording (.mp4)';
+        } else {
+          downloadLink.style.display = 'none';
+        }
+        setStatus('Recording stopped.');
+      } else {
+        setStatus('Stop failed: ' + (j.message || 'unknown'));
+      }
+    } catch (e) {
+      setStatus('Stop failed: network error');
+    } finally {
+      // 恢复按钮状态
+      startBtn.disabled = false;
+      switchBtn.disabled = false;
+      cameraSelect.disabled = false;
+      currentFilename = null;
+    }
+  };
+</script>
+
+</body>
+</html>
